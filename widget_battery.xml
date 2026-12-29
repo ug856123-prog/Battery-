@@ -1,0 +1,14 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:gravity="center"
+    android:padding="12dp" android:background="#101713">
+    <TextView android:id="@+id/widget_title" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:text="⚡ ChargeX"
+        android:textColor="#00E58A" android:textStyle="bold" android:textSize="14sp"/>
+    <TextView android:id="@+id/widget_percent" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:text="--%"
+        android:textColor="#FFFFFF" android:textStyle="bold" android:textSize="30sp"/>
+    <TextView android:id="@+id/widget_status" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:text="Battery status"
+        android:textColor="#B7C7BE" android:textSize="12sp"/>
+</LinearLayout>
