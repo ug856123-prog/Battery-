@@ -1,200 +1,299 @@
 package com.chargex.battery;
 
-import android.app.Activity;
-import android.app.AlertDialog;
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
+import android.app.*;
 import android.content.*;
-import android.graphics.Color;
-import android.graphics.Typeface;
-import android.net.Uri;
+import android.graphics.*;
 import android.os.*;
 import android.provider.Settings;
-import android.view.Gravity;
-import android.view.View;
+import android.view.*;
 import android.widget.*;
-import java.util.Locale;
+import java.text.SimpleDateFormat;
+import java.util.*;
 
 public class MainActivity extends Activity {
-    private static final String CHANNEL = "chargex_live";
-    private TextView percent, status, estimate, power, current, voltage, temp, health, targetLabel;
-    private EditText targetInput;
-    private CheckBox alarmToggle, notificationToggle;
-    private BroadcastReceiver batteryReceiver;
+    static final int GREEN = 0xFF00E58A, GREY = 0xFF91A79B;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private Ring ring;
+    private TextView status, times, details;
 
-    private int dp(float v) { return (int)(v * getResources().getDisplayMetrics().density + 0.5f); }
-    private TextView text(String s, int size, int color, boolean bold) {
-        TextView t = new TextView(this); t.setText(s); t.setTextSize(size); t.setTextColor(color);
-        if (bold) t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    static class Info {
+        int pct, plug, status, mv, temp, health, ma, mah;
+        String tech;
+        double watts() { return ma / 1000.0 * mv / 1000.0; }
+        String state() {
+            if (status == BatteryManager.BATTERY_STATUS_FULL) return "Fully charged";
+            if (status == BatteryManager.BATTERY_STATUS_CHARGING) return "Charging";
+            return plug != 0 ? "Plugged in" : "On battery";
+        }
+    }
+
+    static Info read(Context c) {
+        Intent i = c.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        Info b = new Info();
+        if (i == null) return b;
+        b.pct = i.getIntExtra("level", 0) * 100 / Math.max(1, i.getIntExtra("scale", 100));
+        b.plug = i.getIntExtra("plugged", 0);
+        b.status = i.getIntExtra("status", 1);
+        b.mv = i.getIntExtra("voltage", 0);
+        b.temp = i.getIntExtra("temperature", 0);
+        b.health = i.getIntExtra("health", 1);
+        b.tech = i.getStringExtra("technology");
+        BatteryManager m = (BatteryManager) c.getSystemService(BATTERY_SERVICE);
+        int raw = m.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+        long a = raw == Integer.MIN_VALUE ? 0 : Math.abs((long) raw);
+        b.ma = (int) (a < 10000 ? a : a / 1000);
+        int charge = m.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
+        b.mah = charge > 0 ? charge / 1000 : 0;
+        return b;
+    }
+
+    static SharedPreferences prefs(Context c) { return c.getSharedPreferences("cx", 0); }
+
+    static String duration(long ms) {
+        long m = ms / 60000;
+        return m < 60 ? m + " min" : (m / 60) + " h " + (m % 60) + " min";
+    }
+
+    // Remembers when this charging session was first seen; returns its text
+    static String session(Context c, Info b) {
+        SharedPreferences p = prefs(c);
+        long now = System.currentTimeMillis(), start = p.getLong("start", 0);
+        if (b.plug == 0) {
+            p.edit().remove("start").remove("alerted").apply();
+            return "Not charging";
+        }
+        if (start == 0 || now - p.getLong("seen", 0) > 120000) start = now;
+        p.edit().putLong("start", start).putLong("seen", now).apply();
+        return "Plugged in for " + duration(now - start);
+    }
+
+    static String remaining(Context c, Info b) {
+        if (b.plug == 0 || Build.VERSION.SDK_INT < 28) return "Time to full: --";
+        long ms = ((BatteryManager) c.getSystemService(BATTERY_SERVICE)).computeChargeTimeRemaining();
+        if (ms < 0) return "Time to full: calculating";
+        return "Full in " + duration(ms);
+    }
+
+    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+    private TextView text(LinearLayout to, String s, int size, int color) {
+        TextView t = new TextView(this);
+        t.setText(s); t.setTextSize(size); t.setTextColor(color);
+        t.setLineSpacing(dp(4), 1);
+        to.addView(t);
         return t;
     }
-    private LinearLayout column() {
-        LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l;
-    }
-    private LinearLayout card() {
-        LinearLayout c = column(); c.setPadding(dp(16),dp(14),dp(16),dp(14));
-        c.setBackgroundColor(Color.rgb(15,22,19));
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1,-2); p.bottomMargin=dp(12); c.setLayoutParams(p);
+
+    private LinearLayout card(LinearLayout root) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(18), dp(16), dp(18), dp(16));
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(0xFF101713); bg.setCornerRadius(dp(22));
+        c.setBackground(bg);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        p.topMargin = dp(12);
+        root.addView(c, p);
         return c;
     }
-    private void add(LinearLayout parent, View v, int bottom) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1,-2); p.bottomMargin=dp(bottom); parent.addView(v,p);
+
+    private void button(LinearLayout to, String label, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(label); b.setAllCaps(false); b.setOnClickListener(l);
+        to.addView(b);
     }
 
-    @Override public void onCreate(Bundle b) {
-        super.onCreate(b);
-        getWindow().setStatusBarColor(Color.rgb(5,8,7));
-        getWindow().setNavigationBarColor(Color.rgb(5,8,7));
-        buildUi();
-        createChannel();
-        batteryReceiver = new BroadcastReceiver() { @Override public void onReceive(Context c, Intent i) { update(i); } };
-        registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0)
-            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 10);
-    }
-
-    private void buildUi() {
-        ScrollView scroll = new ScrollView(this); scroll.setBackgroundColor(Color.rgb(5,8,7));
+    @Override public void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        ScrollView scroll = new ScrollView(this);
         scroll.setFitsSystemWindows(true);
-        LinearLayout root = column(); root.setPadding(dp(18),dp(18),dp(18),dp(24)); scroll.addView(root);
-        TextView title = text("⚡ ChargeX",28,0xFF00E58A,true); add(root,title,2);
-        add(root,text("BATTERY MONITOR",11,0xFF91A79B,true),18);
+        scroll.setBackgroundColor(0xFF050807);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(16), dp(16), dp(24));
+        scroll.addView(root);
+        text(root, "ChargeX", 28, GREEN);
+        text(root, "Version 3.0 · " + Build.MANUFACTURER + " " + Build.MODEL + " · Android " + Build.VERSION.RELEASE, 12, GREY);
 
-        LinearLayout hero=card();
-        percent=text("--%",58,0xFF00E58A,true); percent.setGravity(Gravity.CENTER);
-        status=text("Checking battery…",15,0xFFB9C9C0,false); status.setGravity(Gravity.CENTER);
-        estimate=text("Time to full: unavailable",14,0xFFB9C9C0,false); estimate.setGravity(Gravity.CENTER);
-        add(hero,percent,0); add(hero,status,7); add(hero,estimate,0); add(root,hero,12);
+        LinearLayout hero = card(root);
+        ring = new Ring(this);
+        hero.addView(ring, new LinearLayout.LayoutParams(-1, dp(210)));
+        status = text(hero, "", 18, Color.WHITE);
+        status.setGravity(Gravity.CENTER);
+        times = text(hero, "", 14, GREY);
+        times.setGravity(Gravity.CENTER);
 
-        LinearLayout metrics=card();
-        power=text("-- W   Estimated input power",20,Color.WHITE,true);
-        current=text("Current: unavailable",14,0xFFB9C9C0,false);
-        voltage=text("Voltage: -- V",14,0xFFB9C9C0,false);
-        temp=text("Temperature: -- °C",14,0xFFB9C9C0,false);
-        health=text("Battery condition: unavailable",14,0xFFB9C9C0,false);
-        add(metrics,power,8); add(metrics,current,6); add(metrics,voltage,6); add(metrics,temp,6); add(metrics,health,0);
-        add(root,metrics,14);
+        details = text(card(root), "", 15, Color.WHITE);
 
-        add(root,text("CHARGING CONTROLS",13,0xFF00E58A,true),8);
-        LinearLayout controls=card();
-        alarmToggle=new CheckBox(this); alarmToggle.setText("Alert at target charge"); alarmToggle.setTextColor(Color.WHITE); alarmToggle.setButtonTintList(android.content.res.ColorStateList.valueOf(0xFF00E58A)); alarmToggle.setChecked(true);
-        targetInput=new EditText(this); targetInput.setSingleLine(true); targetInput.setInputType(2); targetInput.setText("85"); targetInput.setTextColor(Color.WHITE); targetInput.setHint("Target %");
-        Button save=new Button(this); save.setText("SAVE CHARGE ALERT"); save.setTextColor(Color.BLACK); save.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF00E58A));
-        notificationToggle=new CheckBox(this); notificationToggle.setText("Show charging notification"); notificationToggle.setTextColor(Color.WHITE); notificationToggle.setButtonTintList(android.content.res.ColorStateList.valueOf(0xFF00E58A)); notificationToggle.setChecked(true);
-        targetLabel=text("Target alert: 85%",12,0xFF9EB0A5,false);
-        add(controls,alarmToggle,4); add(controls,targetInput,4); add(controls,save,5); add(controls,notificationToggle,4); add(controls,targetLabel,0);
-        save.setOnClickListener(v -> {
-            int target=85; try { target=Integer.parseInt(targetInput.getText().toString()); } catch(Exception ignored) {}
-            target=Math.max(50,Math.min(100,target));
-            getPreferences(0).edit().putInt("target",target).putBoolean("alarm",alarmToggle.isChecked()).putBoolean("notify",notificationToggle.isChecked()).putBoolean("alerted",false).apply();
-            targetLabel.setText("Target alert saved: "+target+"%");
-            Toast.makeText(this,"Charge alert saved",Toast.LENGTH_SHORT).show();
-            Intent sticky=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED)); if(sticky!=null) update(sticky);
-        });
-        alarmToggle.setChecked(getPreferences(0).getBoolean("alarm",true));
-        notificationToggle.setChecked(getPreferences(0).getBoolean("notify",true));
-        int saved=getPreferences(0).getInt("target",85); targetInput.setText(String.valueOf(saved)); targetLabel.setText("Target alert: "+saved+"%");
-        add(root,controls,14);
-
-        add(root,text("PERSONALIZE CHARGEX",13,0xFF00E58A,true),8);
-        LinearLayout features=card();
-        Button widget=featureButton("＋  Add home-screen widget");
-        widget.setOnClickListener(v -> Toast.makeText(this,"Long-press your home screen → Widgets → ChargeX",Toast.LENGTH_LONG).show());
-        Button overlay=featureButton("◉  Display over other apps permission");
-        overlay.setOnClickListener(v -> { if(Build.VERSION.SDK_INT>=23){Intent i=new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:"+getPackageName())); startActivity(i);} });
-        Button usage=featureButton("▥  Usage access settings");
-        usage.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
-        Button aod=featureButton("☾  AOD-style battery screen");
-        aod.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("AOD compatibility").setMessage("ChargeX can show a minimal screen while the app is open, but Android does not let ordinary apps replace the system Always-On Display on every phone.").setPositiveButton("OK",null).show());
-        add(features,widget,5); add(features,overlay,5); add(features,usage,5); add(features,aod,0); add(root,features,14);
-
-        add(root,text("BATTERY HEALTH",13,0xFF00E58A,true),8);
-        LinearLayout note=card();
-        add(note,text("Android reports battery condition (such as good, overheat or dead) on supported devices, but does not expose a trustworthy health-capacity percentage on every phone. ChargeX will not invent a percentage.",13,0xFFB9C9C0,false),0);
-        add(root,note,10);
-        add(root,text("Charging power is an estimate from battery current × voltage. Device readings can differ from charger output.",11,0xFF71857A,false),0);
-        setContentView(scroll);
-    }
-
-    private Button featureButton(String label) {
-        Button b=new Button(this); b.setText(label); b.setTextColor(Color.WHITE);
-        b.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT); b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF18231D)); return b;
-    }
-
-    private void createChannel() {
-        if(Build.VERSION.SDK_INT>=26) {
-            NotificationChannel ch=new NotificationChannel(CHANNEL,"ChargeX charging",NotificationManager.IMPORTANCE_LOW);
-            ch.setDescription("Live battery and charging information");
-            ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(ch);
-        }
-    }
-
-    private void update(Intent i) {
-        int level=i.getIntExtra(BatteryManager.EXTRA_LEVEL,-1), scale=i.getIntExtra(BatteryManager.EXTRA_SCALE,100);
-        if(level<0)return;
-        int pct=level*100/Math.max(1,scale);
-        int st=i.getIntExtra(BatteryManager.EXTRA_STATUS,-1);
-        int plug=i.getIntExtra(BatteryManager.EXTRA_PLUGGED,0);
-        int mv=i.getIntExtra(BatteryManager.EXTRA_VOLTAGE,0);
-        int tenth=i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,0);
-        int healthCode=i.getIntExtra(BatteryManager.EXTRA_HEALTH,-1);
-        percent.setText(pct+"%");
-        String state=st==BatteryManager.BATTERY_STATUS_CHARGING?"Charging":st==BatteryManager.BATTERY_STATUS_FULL?"Fully charged":"Not charging";
-        status.setText(state);
-        voltage.setText(String.format(Locale.US,"Voltage: %.2f V",mv/1000.0));
-        temp.setText(String.format(Locale.US,"Temperature: %.1f °C",tenth/10.0));
-        health.setText("Battery condition: "+healthText(healthCode));
-        BatteryManager bm=(BatteryManager)getSystemService(BATTERY_SERVICE);
-        int micro=bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
-        if(micro!=Integer.MIN_VALUE) {
-            double ma=Math.abs(micro)/1000.0, watts=ma/1000.0*(mv/1000.0);
-            current.setText(String.format(Locale.US,"Current: %.0f mA",ma));
-            power.setText(String.format(Locale.US,"%.2f W   Estimated input power",plug==0?0:watts));
-        } else { current.setText("Current: unavailable"); power.setText("Power: unavailable"); }
-        int target=getPreferences(0).getInt("target",85);
-        boolean alarm=getPreferences(0).getBoolean("alarm",true);
-        if(alarm && plug!=0 && pct>=target) {
-            targetLabel.setText("Target reached: "+target+"%");
-            if(getPreferences(0).getBoolean("alerted",false)==false) {
-                getPreferences(0).edit().putBoolean("alerted",true).apply();
-                Toast.makeText(this,"ChargeX: target charge reached",Toast.LENGTH_LONG).show();
+        LinearLayout set = card(root);
+        final TextView label = text(set, "", 15, Color.WHITE);
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(50);
+        bar.setProgress(prefs(this).getInt("target", 85) - 50);
+        label.setText("Alert at " + (bar.getProgress() + 50) + "%");
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int v, boolean user) {
+                label.setText("Alert at " + (v + 50) + "%");
+                prefs(MainActivity.this).edit().putInt("target", v + 50).remove("alerted").apply();
             }
-        } else if(plug==0) getPreferences(0).edit().putBoolean("alerted",false).apply();
-        if(notificationToggle!=null && notificationToggle.isChecked() && plug!=0) showNotification(pct,state);
-        else ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).cancel(21);
-        AppWidgetManagerHelper.refresh(this);
+            public void onStartTrackingTouch(SeekBar s) {}
+            public void onStopTrackingTouch(SeekBar s) {}
+        });
+        set.addView(bar);
+        Switch monitor = new Switch(this);
+        monitor.setText("Background monitor and alert");
+        monitor.setTextColor(Color.WHITE);
+        monitor.setChecked(prefs(this).getBoolean("monitor", true));
+        monitor.setOnCheckedChangeListener((v, on) -> {
+            prefs(this).edit().putBoolean("monitor", on).apply();
+            service(on);
+        });
+        set.addView(monitor);
+
+        LinearLayout tools = card(root);
+        button(tools, "Open AOD screen", v -> startActivity(new Intent(this, Aod.class)));
+        button(tools, "Add home-screen widget", v -> {
+            android.appwidget.AppWidgetManager m = android.appwidget.AppWidgetManager.getInstance(this);
+            if (Build.VERSION.SDK_INT >= 26 && m.isRequestPinAppWidgetSupported())
+                m.requestPinAppWidget(new ComponentName(this, BatteryWidget.class), null, null);
+            else Toast.makeText(this, "Long-press home screen, then Widgets", Toast.LENGTH_LONG).show();
+        });
+        button(tools, "Notification permission", v -> startActivity(new Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + getPackageName()))));
+        button(tools, "Battery optimisation settings", v -> startActivity(
+                new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
+        setContentView(scroll);
+        if (Build.VERSION.SDK_INT >= 33)
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
     }
 
-    private String healthText(int h) {
-        switch(h) {
-            case BatteryManager.BATTERY_HEALTH_GOOD: return "Good";
-            case BatteryManager.BATTERY_HEALTH_OVERHEAT: return "Overheating";
-            case BatteryManager.BATTERY_HEALTH_DEAD: return "Dead";
-            case BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE: return "Over-voltage";
-            case BatteryManager.BATTERY_HEALTH_COLD: return "Cold";
-            case BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE: return "Unspecified failure";
-            default: return "Not reported";
+    private void service(boolean on) {
+        Intent i = new Intent(this, Monitor.class);
+        if (!on) stopService(i);
+        else if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+        else startService(i);
+    }
+
+    private final Runnable tick = new Runnable() {
+        public void run() {
+            Context c = MainActivity.this;
+            Info b = read(c);
+            ring.set(b.pct);
+            status.setText(b.state());
+            times.setText(session(c, b) + "\n" + remaining(c, b));
+            String[] health = {"Unknown", "Unknown", "Good", "Overheating", "Dead", "Over voltage", "Failure", "Cold"};
+            details.setText(String.format(Locale.US,
+                    "Power  %.1f W\nCurrent  %d mA\nVoltage  %.2f V\nTemperature  %.1f °C\nHealth  %s\nType  %s\nCharge now  %s",
+                    b.watts(), b.ma, b.mv / 1000.0, b.temp / 10.0,
+                    health[Math.max(0, Math.min(7, b.health))], b.tech, b.mah > 0 ? b.mah + " mAh" : "--"));
+            handler.postDelayed(this, 2000);
+        }
+    };
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (prefs(this).getBoolean("monitor", true)) service(true);
+        handler.post(tick);
+    }
+    @Override protected void onPause() { super.onPause(); handler.removeCallbacks(tick); }
+
+    static class Ring extends View {
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int pct;
+        Ring(Context c) { super(c); }
+        void set(int v) { pct = v; invalidate(); }
+        @Override protected void onDraw(Canvas canvas) {
+            float x = getWidth() / 2f, y = getHeight() / 2f, r = Math.min(x, y) * 0.85f;
+            RectF box = new RectF(x - r, y - r, x + r, y + r);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(r * 0.11f); p.setStrokeCap(Paint.Cap.ROUND);
+            p.setColor(0xFF1D2A23); canvas.drawArc(box, 0, 360, false, p);
+            p.setColor(GREEN); canvas.drawArc(box, -90, 3.6f * pct, false, p);
+            p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE);
+            p.setTextAlign(Paint.Align.CENTER); p.setTextSize(r * 0.5f);
+            canvas.drawText(pct + "%", x, y + r * 0.17f, p);
         }
     }
 
-    private void showNotification(int pct,String state) {
-        Notification.Builder b=Build.VERSION.SDK_INT>=26?new Notification.Builder(this,CHANNEL):new Notification.Builder(this);
-        b.setSmallIcon(android.R.drawable.ic_lock_idle_charging).setContentTitle("ChargeX · "+state)
-         .setContentText(pct+"% battery · live charging monitor").setOngoing(true);
-        ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(21,b.build());
-    }
-
-    @Override protected void onDestroy() {
-        super.onDestroy();
-        if(batteryReceiver!=null) unregisterReceiver(batteryReceiver);
-    }
-
-    static class AppWidgetManagerHelper {
-        static void refresh(Context c) {
-            android.appwidget.AppWidgetManager m=android.appwidget.AppWidgetManager.getInstance(c);
-            int[] ids=m.getAppWidgetIds(new ComponentName(c,BatteryWidget.class));
-            BatteryWidget.update(c,m,ids);
+    public static class Aod extends Activity {
+        private final Handler h = new Handler(Looper.getMainLooper());
+        private TextView t;
+        private final Runnable tick = new Runnable() {
+            public void run() {
+                Info b = read(Aod.this);
+                t.setText(new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date())
+                        + "\n" + b.pct + "%  " + b.state() + "\n" + remaining(Aod.this, b));
+                // shift slowly to reduce burn-in
+                long m = System.currentTimeMillis() / 60000;
+                t.setTranslationX((m % 7 - 3) * 8);
+                t.setTranslationY((m % 11 - 5) * 14);
+                h.postDelayed(this, 5000);
+            }
+        };
+        @Override public void onCreate(Bundle b) {
+            super.onCreate(b);
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.screenBrightness = 0.05f;
+            getWindow().setAttributes(lp);
+            t = new TextView(this);
+            t.setTextSize(30); t.setTextColor(GREEN); t.setGravity(Gravity.CENTER);
+            t.setBackgroundColor(Color.BLACK);
+            t.setOnClickListener(v -> finish());
+            FrameLayout f = new FrameLayout(this);
+            f.setBackgroundColor(Color.BLACK);
+            f.addView(t, new FrameLayout.LayoutParams(-1, -1));
+            setContentView(f);
         }
+        @Override protected void onResume() { super.onResume(); h.post(tick); }
+        @Override protected void onPause() { super.onPause(); h.removeCallbacks(tick); }
+    }
+
+    public static class Monitor extends Service {
+        private final Handler h = new Handler(Looper.getMainLooper());
+        private NotificationManager nm;
+        private final Runnable tick = new Runnable() {
+            public void run() { refresh(); h.postDelayed(this, 30000); }
+        };
+        private final BroadcastReceiver receiver = new BroadcastReceiver() {
+            public void onReceive(Context c, Intent i) { refresh(); }
+        };
+
+        private Notification note(String channel, String title, String body) {
+            Notification.Builder n = Build.VERSION.SDK_INT >= 26
+                    ? new Notification.Builder(this, channel) : new Notification.Builder(this);
+            if (Build.VERSION.SDK_INT < 26 && channel.equals("alert")) n.setDefaults(Notification.DEFAULT_ALL);
+            return n.setSmallIcon(android.R.drawable.ic_lock_idle_charging)
+                    .setContentTitle(title).setContentText(body)
+                    .setContentIntent(PendingIntent.getActivity(this, 0,
+                            new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE))
+                    .build();
+        }
+
+        private void refresh() {
+            Info b = read(this);
+            String s = session(this, b);
+            nm.notify(1, note("live", b.pct + "% · " + b.state(), s));
+            int target = prefs(this).getInt("target", 85);
+            if (b.plug != 0 && b.pct >= target && !prefs(this).getBoolean("alerted", false)) {
+                prefs(this).edit().putBoolean("alerted", true).apply();
+                nm.notify(2, note("alert", "Battery at " + b.pct + "%", "You can unplug your charger"));
+            }
+            android.appwidget.AppWidgetManager m = android.appwidget.AppWidgetManager.getInstance(this);
+            BatteryWidget.update(this, m, m.getAppWidgetIds(new ComponentName(this, BatteryWidget.class)));
+        }
+
+        @Override public void onCreate() {
+            nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(new NotificationChannel("live", "Live battery", NotificationManager.IMPORTANCE_LOW));
+                nm.createNotificationChannel(new NotificationChannel("alert", "Charge alert", NotificationManager.IMPORTANCE_HIGH));
+            }
+            startForeground(1, note("live", "ChargeX", "Monitoring battery"));
+            registerReceiver(receiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            h.post(tick);
+        }
+        @Override public int onStartCommand(Intent i, int flags, int id) { return START_STICKY; }
+        @Override public IBinder onBind(Intent i) { return null; }
+        @Override public void onDestroy() { h.removeCallbacks(tick); unregisterReceiver(receiver); }
     }
 }
