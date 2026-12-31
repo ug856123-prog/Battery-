@@ -5,6 +5,7 @@ import android.content.*;
 import android.graphics.*;
 import android.os.*;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
 import java.text.SimpleDateFormat;
@@ -19,6 +20,8 @@ public class MainActivity extends Activity {
     static class Info {
         int pct, plug, status, mv, temp, health, ma, mah;
         String tech;
+        boolean guess;
+        int cycles;
         double watts() { return ma / 1000.0 * mv / 1000.0; }
         String state() {
             if (status == BatteryManager.BATTERY_STATUS_FULL) return "Fully charged";
@@ -35,6 +38,10 @@ public class MainActivity extends Activity {
         b.plug = i.getIntExtra("plugged", 0);
         b.status = i.getIntExtra("status", 1);
         b.mv = i.getIntExtra("voltage", 0);
+        if (b.mv <= 0) b.mv = sysVoltage();
+        if (b.mv > 0 && b.mv < 10) b.mv *= 1000;
+        if (b.mv <= 0) { b.mv = 3600 + b.pct * 6; b.guess = true; }
+        b.cycles = i.getIntExtra("android.os.extra.CYCLE_COUNT", 0);
         b.temp = i.getIntExtra("temperature", 0);
         b.health = i.getIntExtra("health", 1);
         b.tech = i.getStringExtra("technology");
@@ -45,6 +52,15 @@ public class MainActivity extends Activity {
         int charge = m.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
         b.mah = charge > 0 ? charge / 1000 : 0;
         return b;
+    }
+
+    // Fallback for phones that report 0 V; many phones block this file
+    static int sysVoltage() {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(
+                new java.io.FileReader("/sys/class/power_supply/battery/voltage_now"))) {
+            int v = Integer.parseInt(r.readLine().trim());
+            return v > 100000 ? v / 1000 : v;
+        } catch (Exception e) { return 0; }
     }
 
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("cx", 0); }
@@ -59,10 +75,22 @@ public class MainActivity extends Activity {
         SharedPreferences p = prefs(c);
         long now = System.currentTimeMillis(), start = p.getLong("start", 0);
         if (b.plug == 0) {
+            long seen = p.getLong("seen", 0);
+            int from = p.getInt("startPct", b.pct);
+            if (start != 0 && b.pct > from) {
+                String old = p.getString("log", "");
+                String entry = new SimpleDateFormat("d MMM HH:mm", Locale.getDefault()).format(new Date(start))
+                        + "  " + from + "% → " + b.pct + "% in " + duration(seen - start) + "\n";
+                String[] lines = (entry + old).split("\n");
+                p.edit().putString("log", TextUtils.join("\n", Arrays.copyOf(lines, Math.min(5, lines.length))) + "\n").apply();
+            }
             p.edit().remove("start").remove("alerted").apply();
             return "Not charging";
         }
-        if (start == 0 || now - p.getLong("seen", 0) > 120000) start = now;
+        if (start == 0 || now - p.getLong("seen", 0) > 120000) {
+            start = now;
+            p.edit().putInt("startPct", b.pct).apply();
+        }
         p.edit().putLong("start", start).putLong("seen", now).apply();
         return "Plugged in for " + duration(now - start);
     }
@@ -80,10 +108,15 @@ public class MainActivity extends Activity {
             long ms = ((BatteryManager) c.getSystemService(BATTERY_SERVICE)).computeChargeTimeRemaining();
             if (ms >= 60000) return "Full in " + duration(ms);
         }
-        // Many phones report 0, so estimate from current and capacity
+        // Best estimate: the speed actually measured in this session
+        SharedPreferences p = prefs(c);
+        int gain = b.pct - p.getInt("startPct", b.pct);
+        long start = p.getLong("start", 0);
+        if (start > 0 && gain >= 2)
+            return "Full in about " + duration((System.currentTimeMillis() - start) / gain * (100 - b.pct));
         int cap = prefs(c).getInt("capacity", 5000);
         if (b.status != BatteryManager.BATTERY_STATUS_CHARGING || b.ma < 100) return "Time to full: calculating";
-        double hours = (100 - b.pct) / 100.0 * cap / b.ma * 1.3;
+        double hours = (100 - b.pct) / 100.0 * cap / b.ma * 1.15;
         return "Full in about " + duration((long) (hours * 3600000));
     }
 
@@ -239,6 +272,7 @@ public class MainActivity extends Activity {
         final TextView speed = tile(a, "⚡ Charging speed"), volt = tile(a, "Voltage");
         LinearLayout b = line();
         final TextView temp = tile(b, "Temperature"), health = tile(b, "♥ Battery health");
+        final TextView extra = text(box(), "", 14, ink(this));
         row("↗", "Battery Usage", "Slow charging check and recent apps", v -> show(6));
         live = () -> {
             Info i = read(this);
@@ -246,10 +280,17 @@ public class MainActivity extends Activity {
             eta.setText(remaining(this, i));
             bar.setProgress(i.pct);
             plugged.setText(session(this, i));
-            speed.setText(String.format(Locale.US, "%.1f W", i.watts()));
-            volt.setText(String.format(Locale.US, "%.2f V", i.mv / 1000.0));
+            speed.setText(i.ma == 0 ? "Not reported" : String.format(Locale.US, "%s%.1f W", i.guess ? "≈ " : "", i.watts()));
+            volt.setText(String.format(Locale.US, "%s%.2f V", i.guess ? "≈ " : "", i.mv / 1000.0));
             temp.setText(String.format(Locale.US, "%.1f °C", i.temp / 10.0));
             health.setText(condition(i));
+            String[] plugs = {"None", "Wall charger", "USB port", "", "Wireless"};
+            int gain = i.plug == 0 ? 0 : i.pct - prefs(this).getInt("startPct", i.pct);
+            extra.setText("Charger: " + (i.plug < 5 ? plugs[i.plug] : "Other")
+                    + "\nCurrent: " + i.ma + " mA\nGained this session: " + gain + "%"
+                    + "\nCharge cycles: " + (i.cycles > 0 ? i.cycles : "not reported")
+                    + (i.guess ? "\n≈ means your phone reports no voltage, so it is estimated" : "")
+                    + "\n\nRecent charges\n" + prefs(this).getString("log", "None yet"));
         };
     }
 
@@ -303,8 +344,8 @@ public class MainActivity extends Activity {
         row("◐", "Background", bgs[prefs(this).getInt("bg", 0)], v -> pick("bg", bgs));
         LinearLayout c = box();
         slider(c, "Battery capacity", "capacity", 2000, 8000, 5000, 100, " mAh");
-        button(c, "Battery optimisation", v -> open(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
-        text(root, "Version 5.0 · " + Build.MODEL, 12, MUTED);
+        button(c, "Let ChargeX run in background", v -> open(mine(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)));
+        text(root, "Version 5.1 · " + Build.MODEL, 12, MUTED);
     }
 
     private void health() {
@@ -507,6 +548,14 @@ public class MainActivity extends Activity {
         private void listen() {
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(closer, new IntentFilter("cx.close"), Context.RECEIVER_NOT_EXPORTED);
             else registerReceiver(closer, new IntentFilter("cx.close"));
+        }
+    }
+
+    public static class Boot extends BroadcastReceiver {
+        @Override public void onReceive(Context c, Intent i) {
+            if (!Intent.ACTION_BOOT_COMPLETED.equals(i.getAction()) || !prefs(c).getBoolean("monitor", true)) return;
+            Intent s = new Intent(c, Monitor.class);
+            if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(s); else c.startService(s);
         }
     }
 
