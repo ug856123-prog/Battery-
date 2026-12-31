@@ -14,8 +14,6 @@ public class MainActivity extends Activity {
     static final int[] ACCENTS = {0xFF00E58A, 0xFF4DA3FF, 0xFFB57BFF, 0xFFFF5C8A, 0xFFFFA726, 0xFFFF5252};
     static final String[] ACCENT_NAMES = {"Green", "Blue", "Purple", "Pink", "Orange", "Red"};
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private Ring ring;
-    private TextView status, times, details, tips;
     private LinearLayout root;
     private int page;
     static class Info {
@@ -90,35 +88,55 @@ public class MainActivity extends Activity {
     }
 
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+    static final int MUTED = 0xFF8A968F;
+    private Runnable live;
 
     private TextView text(ViewGroup to, String s, int size, int color) {
         TextView t = new TextView(this);
         t.setText(s); t.setTextSize(size); t.setTextColor(color);
-        t.setLineSpacing(dp(4), 1);
+        t.setLineSpacing(dp(3), 1);
         to.addView(t);
         return t;
     }
 
-    private LinearLayout box() {
+    private android.graphics.drawable.GradientDrawable shape() {
+        android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
+        d.setColor(card(this)); d.setCornerRadius(dp(20));
+        d.setStroke(dp(1), accent(this) & 0x00FFFFFF | 0x30000000);
+        return d;
+    }
+
+    private LinearLayout panel(ViewGroup to, int width, float weight) {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
-        l.setPadding(dp(18), dp(16), dp(18), dp(16));
-        android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
-        d.setColor(card(this)); d.setCornerRadius(dp(22));
-        l.setBackground(d);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
-        p.topMargin = dp(12);
-        root.addView(l, p);
+        l.setPadding(dp(16), dp(14), dp(16), dp(14));
+        l.setBackground(shape());
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(width, -2, weight);
+        p.setMargins(dp(5), dp(5), dp(5), dp(5));
+        to.addView(l, p);
         return l;
     }
 
-    private Button button(ViewGroup to, String label, View.OnClickListener l) {
-        Button b = new Button(this);
-        b.setText(label); b.setAllCaps(false); b.setOnClickListener(l);
-        b.setTextColor(ink(this));
-        b.getBackground().setTint(light(this) ? 0xFFE3E9E5 : 0xFF2A332E);
-        to.addView(b);
-        return b;
+    private LinearLayout box() { return panel(root, -1, 0); }
+
+    private LinearLayout line() {
+        LinearLayout l = new LinearLayout(this);
+        root.addView(l);
+        return l;
+    }
+
+    private void row(String icon, String title, String sub, View.OnClickListener l) {
+        LinearLayout c = box();
+        text(c, icon + "   " + title + "   ›", 16, ink(this));
+        text(c, sub, 12, MUTED);
+        c.setOnClickListener(l);
+    }
+
+    private void button(ViewGroup to, String label, View.OnClickListener l) {
+        TextView t = text(to, label, 14, accent(this));
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(8), dp(12), dp(8), dp(12));
+        t.setOnClickListener(l);
     }
 
     private void open(Intent i) {
@@ -135,6 +153,7 @@ public class MainActivity extends Activity {
         s.setText(label); s.setTextColor(ink(this));
         s.setPadding(0, dp(8), 0, dp(8));
         s.setChecked(prefs(this).getBoolean(key, def));
+        s.getThumbDrawable().setTint(accent(this));
         s.setOnCheckedChangeListener((v, on) -> {
             prefs(this).edit().putBoolean(key, on).apply();
             if (key.equals("monitor")) service(on);
@@ -162,64 +181,165 @@ public class MainActivity extends Activity {
 
     private void show(int p) {
         page = p;
-        ring = null; status = null; details = null; tips = null;
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFitsSystemWindows(true);
-        scroll.setBackgroundColor(bg(this));
+        live = null;
+        LinearLayout screen = new LinearLayout(this);
+        screen.setOrientation(LinearLayout.VERTICAL);
+        screen.setFitsSystemWindows(true);
+        screen.setBackgroundColor(bg(this));
         getWindow().getDecorView().setSystemUiVisibility(light(this) ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR : 0);
+        ScrollView scroll = new ScrollView(this);
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(16), dp(16), dp(24));
+        root.setPadding(dp(11), dp(14), dp(11), dp(20));
         scroll.addView(root);
-        text(root, "ChargeX", 28, accent(this));
-        text(root, "Version 4.0 · " + Build.MODEL + " · Android " + Build.VERSION.RELEASE, 12, 0xFF8A968F);
-        LinearLayout tabs = new LinearLayout(this);
-        root.addView(tabs);
-        String[] names = {"Home", "Doctor", "Settings"};
-        for (int i = 0; i < 3; i++) {
+        screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        String[] titles = {"⚡ ChargeX", "Widgets", "Alerts", "Settings", "‹  Battery Health", "‹  AOD Settings", "‹  Battery Usage"};
+        TextView head = text(root, titles[p], 24, ink(this));
+        head.setPadding(dp(5), 0, 0, dp(10));
+        if (p > 3) head.setOnClickListener(v -> show(3));
+        if (p == 0) home(); else if (p == 1) widgets(); else if (p == 2) alerts();
+        else if (p == 3) more(); else if (p == 4) health(); else if (p == 5) aod(); else usage();
+        LinearLayout nav = new LinearLayout(this);
+        nav.setBackgroundColor(card(this));
+        String[] items = {"⌂\nHome", "▦\nWidgets", "♢\nAlerts", "⋯\nMore"};
+        for (int i = 0; i < 4; i++) {
             final int n = i;
-            Button b = button(tabs, names[i], v -> show(n));
-            b.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
-            if (i == page) b.setTextColor(accent(this));
+            TextView t = text(nav, items[i], 13, i == Math.min(p, 3) ? accent(this) : MUTED);
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(0, dp(8), 0, dp(8));
+            t.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+            t.setOnClickListener(v -> show(n));
         }
-        if (page == 0) home(); else if (page == 1) doctor(); else settings();
-        setContentView(scroll);
+        screen.addView(nav);
+        setContentView(screen);
+        if (live != null) live.run();
+    }
+
+    @Override public void onBackPressed() {
+        if (page == 0) super.onBackPressed(); else show(page > 3 ? 3 : 0);
+    }
+
+    private TextView tile(ViewGroup to, String label) {
+        LinearLayout c = panel(to, 0, 1);
+        text(c, label, 12, MUTED);
+        return text(c, "--", 20, ink(this));
     }
 
     private void home() {
-        LinearLayout hero = box();
-        ring = new Ring(this);
-        hero.addView(ring, new LinearLayout.LayoutParams(-1, dp(210)));
-        status = text(hero, "", 18, ink(this));
-        status.setGravity(Gravity.CENTER);
-        times = text(hero, "", 14, 0xFF8A968F);
-        times.setGravity(Gravity.CENTER);
-        details = text(box(), "", 15, ink(this));
-        LinearLayout tools = box();
-        button(tools, "Preview AOD", v -> open(new Intent(this, Aod.class)));
-        widget(tools, "Add battery widget", BatteryWidget.class);
-        widget(tools, "Add small widget", BatteryWidget.Small.class);
-        widget(tools, "Add power widget", BatteryWidget.Stats.class);
+        final Ring ring = new Ring(this);
+        root.addView(ring, new LinearLayout.LayoutParams(-1, dp(230)));
+        LinearLayout full = box();
+        text(full, "◷  Estimated full charge", 13, MUTED);
+        final TextView eta = text(full, "", 17, ink(this));
+        final ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setProgressTintList(android.content.res.ColorStateList.valueOf(accent(this)));
+        full.addView(bar, new LinearLayout.LayoutParams(-1, dp(14)));
+        final TextView plugged = text(full, "", 12, MUTED);
+        LinearLayout a = line();
+        final TextView speed = tile(a, "⚡ Charging speed"), volt = tile(a, "Voltage");
+        LinearLayout b = line();
+        final TextView temp = tile(b, "Temperature"), health = tile(b, "♥ Battery health");
+        row("↗", "Battery Usage", "Slow charging check and recent apps", v -> show(6));
+        live = () -> {
+            Info i = read(this);
+            ring.set(i.pct, i.state());
+            eta.setText(remaining(this, i));
+            bar.setProgress(i.pct);
+            plugged.setText(session(this, i));
+            speed.setText(String.format(Locale.US, "%.1f W", i.watts()));
+            volt.setText(String.format(Locale.US, "%.2f V", i.mv / 1000.0));
+            temp.setText(String.format(Locale.US, "%.1f °C", i.temp / 10.0));
+            health.setText(condition(i));
+        };
     }
 
-    private void widget(ViewGroup to, String label, Class<?> type) {
-        button(to, label, v -> {
-            android.appwidget.AppWidgetManager m = android.appwidget.AppWidgetManager.getInstance(this);
-            if (Build.VERSION.SDK_INT >= 26 && m.isRequestPinAppWidgetSupported())
-                m.requestPinAppWidget(new ComponentName(this, type), null, null);
-            else Toast.makeText(this, "Long-press home screen, then Widgets", Toast.LENGTH_LONG).show();
-        });
+    static String condition(Info b) {
+        String[] h = {"Unknown", "Unknown", "Good", "Overheating", "Dead", "Over voltage", "Failure", "Cold"};
+        return h[Math.max(0, Math.min(7, b.health))];
     }
 
-    private void doctor() {
+    private void widgets() {
+        text(root, "Tap a widget to add it to your home screen", 13, MUTED);
+        String[] names = {"Circle", "Battery", "Compact", "Classic", "Graph", "Dual ring"};
+        Info i = read(this);
+        LinearLayout r = null;
+        for (int k = 0; k < 6; k++) {
+            if (k % 2 == 0) r = line();
+            LinearLayout c = panel(r, 0, 1);
+            ImageView img = new ImageView(this);
+            img.setImageBitmap(BatteryWidget.draw(this, k, i));
+            c.addView(img, new LinearLayout.LayoutParams(-1, dp(120)));
+            text(c, names[k], 13, ink(this)).setGravity(Gravity.CENTER);
+            final Class<?> type = BatteryWidget.TYPES[k];
+            c.setOnClickListener(v -> {
+                android.appwidget.AppWidgetManager m = android.appwidget.AppWidgetManager.getInstance(this);
+                if (Build.VERSION.SDK_INT >= 26 && m.isRequestPinAppWidgetSupported())
+                    m.requestPinAppWidget(new ComponentName(this, type), null, null);
+                else Toast.makeText(this, "Long-press home screen, then Widgets", Toast.LENGTH_LONG).show();
+            });
+        }
+    }
+
+    private void alerts() {
         LinearLayout c = box();
-        text(c, "Slow charging check", 18, accent(this));
-        tips = text(c, "", 15, ink(this));
-        button(c, "Display settings (lower brightness)", v -> open(new Intent(Settings.ACTION_DISPLAY_SETTINGS)));
+        toggle(c, "Notification and background monitor", "monitor", true);
+        slider(c, "Charging alarm", "target", 50, 100, 85, 1, "%");
+        slider(c, "Low battery alert", "low", 5, 50, 20, 1, "%");
+        slider(c, "Heat alert", "heat", 35, 50, 42, 1, " °C");
+    }
+
+    private void more() {
+        text(root, "Permissions", 13, MUTED);
+        row("▣", "Display over other apps", Settings.canDrawOverlays(this) ? "Allowed" : "Needed for AOD",
+                v -> open(mine(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)));
+        row("♢", "Notifications", "Battery alerts", v -> open(mine(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)));
+        row("◔", "Usage access", "List recently used apps", v -> open(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
+        text(root, "Features", 13, MUTED);
+        row("☾", "AOD Settings", "Customise the screen-off display", v -> show(5));
+        row("♥", "Battery Health", "Condition and temperature", v -> show(4));
+        row("⏻", "Battery Saver", "Open system power saving", v -> open(new Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)));
+        row("●", "Accent colour", ACCENT_NAMES[prefs(this).getInt("accent", 0)], v -> pick("accent", ACCENT_NAMES));
+        String[] bgs = {"Black", "Dark green", "Light"};
+        row("◐", "Background", bgs[prefs(this).getInt("bg", 0)], v -> pick("bg", bgs));
+        LinearLayout c = box();
+        slider(c, "Battery capacity", "capacity", 2000, 8000, 5000, 100, " mAh");
+        button(c, "Battery optimisation", v -> open(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
+        text(root, "Version 5.0 · " + Build.MODEL, 12, MUTED);
+    }
+
+    private void health() {
+        final Ring ring = new Ring(this);
+        root.addView(ring, new LinearLayout.LayoutParams(-1, dp(230)));
+        final TextView t = text(box(), "", 15, ink(this));
+        live = () -> {
+            Info i = read(this);
+            ring.set(i.pct, condition(i));
+            t.setText("Android reports: " + condition(i)
+                    + (i.temp < 400 ? "\n✓ No overheating now" : "\n! Battery is hot")
+                    + "\nType: " + i.tech + "\nCharge now: " + i.mah + " mAh"
+                    + "\n\nAndroid does not give this app a health percentage.");
+        };
+    }
+
+    private void aod() {
+        LinearLayout a = box();
+        toggle(a, "Open AOD when screen turns off", "aod", false);
+        toggle(a, "Only while charging", "aodCharge", true);
+        toggle(a, "Show date", "aodDate", true);
+        toggle(a, "Show power and temperature", "aodStats", true);
+        slider(a, "Clock size", "clock", 40, 90, 64, 2, "");
+        slider(a, "Brightness", "bright", 1, 40, 5, 1, "%");
+        button(a, "Preview AOD", v -> open(new Intent(this, Aod.class)));
+    }
+
+    private void usage() {
+        LinearLayout c = box();
+        final TextView tips = text(c, "", 15, ink(this));
+        live = () -> tips.setText(diagnose(read(this)));
+        button(c, "Display settings", v -> open(new Intent(Settings.ACTION_DISPLAY_SETTINGS)));
         button(c, "Battery usage by app", v -> open(new Intent(Intent.ACTION_POWER_USAGE_SUMMARY)));
         LinearLayout a = box();
-        text(a, "Recently used apps", 18, accent(this));
-        text(a, "These may still be running. Tap one, then Force stop. This list does not prove they drain power.", 13, 0xFF8A968F);
+        text(a, "Recently used apps (tap to force stop)", 15, accent(this));
         android.app.usage.UsageStatsManager m = (android.app.usage.UsageStatsManager) getSystemService(USAGE_STATS_SERVICE);
         long now = System.currentTimeMillis();
         int count = 0;
@@ -239,7 +359,7 @@ public class MainActivity extends Activity {
                 count++;
             } catch (Exception ignored) {}
         }
-        if (count == 0) button(a, "Allow usage access to see apps", v -> open(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
+        if (count == 0) text(a, "Allow usage access in More to see apps.", 13, MUTED);
     }
 
     private String diagnose(Info b) {
@@ -253,32 +373,6 @@ public class MainActivity extends Activity {
         else if (slow) s += "• Low power. Try another cable and charger, and turn the screen off.\n";
         else s += "• Charging power looks reasonable.\n";
         return s;
-    }
-
-    private void settings() {
-        LinearLayout t = box();
-        text(t, "Theme", 18, accent(this));
-        button(t, "Accent: " + ACCENT_NAMES[prefs(this).getInt("accent", 0)], v -> pick("accent", ACCENT_NAMES));
-        button(t, "Background: " + new String[]{"Black", "Dark green", "Light"}[prefs(this).getInt("bg", 0)],
-                v -> pick("bg", new String[]{"Black", "Dark green", "Light"}));
-        LinearLayout a = box();
-        text(a, "Screen-off AOD", 18, accent(this));
-        toggle(a, "Open AOD when screen turns off", "aod", false);
-        toggle(a, "Only while charging", "aodCharge", true);
-        toggle(a, "Show date", "aodDate", true);
-        toggle(a, "Show power and temperature", "aodStats", true);
-        slider(a, "Clock size", "clock", 40, 90, 64, 2, "");
-        slider(a, "Brightness", "bright", 1, 40, 5, 1, "%");
-        button(a, "Allow display over other apps (required)", v -> open(mine(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)));
-        LinearLayout m = box();
-        text(m, "Alerts and battery", 18, accent(this));
-        toggle(m, "Background monitor", "monitor", true);
-        slider(m, "Charge alert", "target", 50, 100, 85, 1, "%");
-        slider(m, "Low battery alert", "low", 5, 50, 20, 1, "%");
-        slider(m, "Heat alert", "heat", 35, 50, 42, 1, " °C");
-        slider(m, "Battery capacity", "capacity", 2000, 8000, 5000, 100, " mAh");
-        button(m, "App permissions and auto-launch", v -> open(mine(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)));
-        button(m, "Battery optimisation", v -> open(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
     }
 
     private void pick(String key, String[] names) {
@@ -304,19 +398,7 @@ public class MainActivity extends Activity {
 
     private final Runnable tick = new Runnable() {
         public void run() {
-            Context c = MainActivity.this;
-            Info b = read(c);
-            String time = session(c, b);
-            if (page == 0) {
-                ring.set(b.pct);
-                status.setText(b.state());
-                times.setText(time + "\n" + remaining(c, b));
-                String[] health = {"Unknown", "Unknown", "Good", "Overheating", "Dead", "Over voltage", "Failure", "Cold"};
-                details.setText(String.format(Locale.US,
-                        "Power  %.1f W\nCurrent  %d mA\nVoltage  %.2f V\nTemperature  %.1f °C\nHealth  %s\nType  %s\nCharge now  %s",
-                        b.watts(), b.ma, b.mv / 1000.0, b.temp / 10.0,
-                        health[Math.max(0, Math.min(7, b.health))], b.tech, b.mah > 0 ? b.mah + " mAh" : "--"));
-            } else if (page == 1) tips.setText(diagnose(b));
+            if (live != null) live.run();
             handler.postDelayed(this, 2000);
         }
     };
@@ -332,17 +414,25 @@ public class MainActivity extends Activity {
     static class Ring extends View {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private int pct;
-        Ring(Context c) { super(c); }
-        void set(int v) { pct = v; invalidate(); }
+        private String sub = "";
+        Ring(Context c) { super(c); setLayerType(LAYER_TYPE_SOFTWARE, null); }
+        void set(int v) { set(v, ""); }
+        void set(int v, String s) { pct = v; sub = s; invalidate(); }
         @Override protected void onDraw(Canvas canvas) {
-            float x = getWidth() / 2f, y = getHeight() / 2f, r = Math.min(x, y) * 0.85f;
+            float x = getWidth() / 2f, y = getHeight() / 2f, r = Math.min(x, y) * 0.82f;
+            int main = getContext() instanceof Aod ? Color.WHITE : ink(getContext()), a = accent(getContext());
             RectF box = new RectF(x - r, y - r, x + r, y + r);
-            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(r * 0.11f); p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(r * 0.12f); p.setStrokeCap(Paint.Cap.ROUND);
             p.setColor(0x338A968F); canvas.drawArc(box, 0, 360, false, p);
-            p.setColor(accent(getContext())); canvas.drawArc(box, -90, 3.6f * pct, false, p);
-            p.setStyle(Paint.Style.FILL); p.setColor(getContext() instanceof Aod ? Color.WHITE : ink(getContext()));
-            p.setTextAlign(Paint.Align.CENTER); p.setTextSize(r * 0.5f);
-            canvas.drawText(pct + "%", x, y + r * 0.17f, p);
+            p.setColor(a); p.setShadowLayer(r * 0.14f, 0, 0, a);
+            canvas.drawArc(box, -90, 3.6f * pct, false, p);
+            p.clearShadowLayer();
+            p.setStyle(Paint.Style.FILL); p.setTextAlign(Paint.Align.CENTER);
+            p.setColor(main); p.setTextSize(r * 0.5f);
+            canvas.drawText(pct + "%", x, y + r * 0.15f, p);
+            p.setColor(a); p.setTextSize(r * 0.16f);
+            canvas.drawText("⚡", x, y - r * 0.4f, p);
+            canvas.drawText(sub, x, y + r * 0.48f, p);
         }
     }
 
@@ -457,7 +547,7 @@ public class MainActivity extends Activity {
         private void refresh() {
             Info b = read(this);
             String s = session(this, b);
-            nm.notify(1, note("live", b.pct + "% · " + b.state(), s));
+            nm.notify(1, note("live", String.format(Locale.US, "Charging power %.1f W · %d%%", b.watts(), b.pct), b.state() + " · " + remaining(this, b)));
             int target = prefs(this).getInt("target", 85);
             if (b.plug != 0 && b.pct >= target && !prefs(this).getBoolean("alerted", false)) {
                 prefs(this).edit().putBoolean("alerted", true).apply();
@@ -471,6 +561,14 @@ public class MainActivity extends Activity {
             if (low && !prefs(this).getBoolean("wasLow", false))
                 nm.notify(4, note("alert", "Battery low: " + b.pct + "%", "Plug in soon"));
             prefs(this).edit().putBoolean("wasLow", low).apply();
+            // keep the last 30 level changes for the graph widget
+            String hist = prefs(this).getString("hist", "");
+            if (!hist.endsWith(b.pct + ",")) {
+                String[] h = (hist + b.pct + ",").split(",");
+                StringBuilder out = new StringBuilder();
+                for (int k = Math.max(0, h.length - 30); k < h.length; k++) out.append(h[k]).append(',');
+                prefs(this).edit().putString("hist", out.toString()).apply();
+            }
             BatteryWidget.updateAll(this);
         }
 

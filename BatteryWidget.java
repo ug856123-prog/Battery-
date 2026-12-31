@@ -6,43 +6,80 @@ import android.appwidget.AppWidgetProvider;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.content.res.ColorStateList;
-import android.os.Build;
-import android.util.TypedValue;
-import android.view.View;
+import android.graphics.*;
 import android.widget.RemoteViews;
-import java.util.Locale;
 
 public class BatteryWidget extends AppWidgetProvider {
     public static class Small extends BatteryWidget {}
     public static class Stats extends BatteryWidget {}
+    public static class Classic extends BatteryWidget {}
+    public static class Graph extends BatteryWidget {}
+    public static class Dual extends BatteryWidget {}
+    static final Class<?>[] TYPES = {BatteryWidget.class, Small.class, Stats.class, Classic.class, Graph.class, Dual.class};
 
     @Override public void onUpdate(Context c, AppWidgetManager m, int[] ids) { updateAll(c); }
+
+    private static void label(Canvas g, Paint p, String s, float y, float size, int color) {
+        p.setStyle(Paint.Style.FILL); p.setColor(color); p.setTextSize(size);
+        p.setTextAlign(Paint.Align.CENTER);
+        g.drawText(s, 150, y, p);
+    }
+
+    private static void arc(Canvas g, Paint p, float r, int pct, int color) {
+        RectF box = new RectF(150 - r, 150 - r, 150 + r, 150 + r);
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(18); p.setStrokeCap(Paint.Cap.ROUND);
+        p.setColor(0x338A968F); g.drawArc(box, 0, 360, false, p);
+        p.setColor(color); g.drawArc(box, -90, 3.6f * pct, false, p);
+    }
+
+    static Bitmap draw(Context c, int kind, MainActivity.Info b) {
+        Bitmap bmp = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888);
+        Canvas g = new Canvas(bmp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        int a = MainActivity.accent(c), ink = MainActivity.ink(c);
+        p.setColor(MainActivity.card(c));
+        g.drawRoundRect(new RectF(0, 0, 300, 300), 48, 48, p);
+        String pct = b.pct + "%";
+        String time = MainActivity.remaining(c, b).replace("Full in ", "").replace("Time to full: ", "");
+        if (kind == 0 || kind == 5) {
+            arc(g, p, 112, b.pct, a);
+            if (kind == 5) arc(g, p, 82, Math.min(100, b.temp / 6), 0xFF00B8A9);
+            label(g, p, pct, 170, 56, ink);
+        } else if (kind == 1) {
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(10); p.setColor(a);
+            g.drawRoundRect(new RectF(40, 90, 245, 210), 24, 24, p);
+            p.setStyle(Paint.Style.FILL);
+            g.drawRect(250, 128, 265, 172, p);
+            p.setAlpha(120);
+            g.drawRoundRect(new RectF(54, 104, 54 + 177 * b.pct / 100f, 196), 14, 14, p);
+            label(g, p, pct, 170, 54, ink);
+        } else if (kind == 4) {
+            String[] h = c.getSharedPreferences("cx", 0).getString("hist", "").split(",");
+            Path path = new Path();
+            for (int i = 0; i < h.length; i++) {
+                if (h[i].isEmpty()) continue;
+                float x = 30 + i * 240f / Math.max(1, h.length - 1), y = 180 - Integer.parseInt(h[i]) * 1.4f;
+                if (path.isEmpty()) path.moveTo(x, y); else path.lineTo(x, y);
+            }
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(8); p.setColor(a);
+            g.drawPath(path, p);
+            label(g, p, pct, 250, 54, ink);
+        } else {
+            label(g, p, (kind == 2 ? "⚡ " : "▮ ") + pct, 140, 66, ink);
+            label(g, p, kind == 2 ? b.state() : "◷ " + time, 205, time.length() > 14 ? 26 : 34, a);
+        }
+        return bmp;
+    }
 
     static void updateAll(Context c) {
         AppWidgetManager m = AppWidgetManager.getInstance(c);
         MainActivity.Info b = MainActivity.read(c);
-        Class<?>[] types = {BatteryWidget.class, Small.class, Stats.class};
-        for (int k = 0; k < types.length; k++) {
-            int[] ids = m.getAppWidgetIds(new ComponentName(c, types[k]));
+        for (int k = 0; k < TYPES.length; k++) {
+            int[] ids = m.getAppWidgetIds(new ComponentName(c, TYPES[k]));
             if (ids.length == 0) continue;
             RemoteViews v = new RemoteViews(c.getPackageName(), R.layout.widget_battery);
-            v.setTextViewText(R.id.widget_percent, k == 2
-                    ? String.format(Locale.US, "%.1f W", b.watts()) : b.pct + "%");
-            v.setTextViewTextSize(R.id.widget_percent, TypedValue.COMPLEX_UNIT_SP, k == 1 ? 40 : 30);
-            v.setTextViewText(R.id.widget_status, k == 2
-                    ? b.pct + "% · " + (b.temp / 10) + "°C\n" + MainActivity.remaining(c, b)
-                    : b.state() + " · " + (b.temp / 10) + "°C");
-            v.setViewVisibility(R.id.widget_status, k == 1 ? View.GONE : View.VISIBLE);
-            v.setViewVisibility(R.id.widget_bar, k == 2 ? View.GONE : View.VISIBLE);
-            v.setProgressBar(R.id.widget_bar, 100, b.pct, false);
-            v.setInt(R.id.widget_root, "setBackgroundColor", MainActivity.card(c));
-            v.setTextColor(R.id.widget_percent, MainActivity.ink(c));
-            v.setTextColor(R.id.widget_status, MainActivity.accent(c));
-            if (Build.VERSION.SDK_INT >= 31)
-                v.setColorStateList(R.id.widget_bar, "setProgressTintList",
-                        ColorStateList.valueOf(MainActivity.accent(c)));
-            v.setOnClickPendingIntent(R.id.widget_root, PendingIntent.getActivity(c, 0,
+            v.setImageViewBitmap(R.id.widget_image, draw(c, k, b));
+            v.setOnClickPendingIntent(R.id.widget_image, PendingIntent.getActivity(c, 0,
                     new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE));
             for (int id : ids) m.updateAppWidget(id, v);
         }

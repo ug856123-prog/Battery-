@@ -21,11 +21,23 @@
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/battery_widget_info"/>
         </receiver>
-        <receiver android:name=".BatteryWidget$Small" android:label="ChargeX small" android:exported="true">
+        <receiver android:name=".BatteryWidget$Small" android:label="ChargeX battery" android:exported="true">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/battery_widget_info"/>
         </receiver>
-        <receiver android:name=".BatteryWidget$Stats" android:label="ChargeX power" android:exported="true">
+        <receiver android:name=".BatteryWidget$Stats" android:label="ChargeX compact" android:exported="true">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/battery_widget_info"/>
+        </receiver>
+        <receiver android:name=".BatteryWidget$Classic" android:label="ChargeX classic" android:exported="true">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/battery_widget_info"/>
+        </receiver>
+        <receiver android:name=".BatteryWidget$Graph" android:label="ChargeX graph" android:exported="true">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/battery_widget_info"/>
+        </receiver>
+        <receiver android:name=".BatteryWidget$Dual" android:label="ChargeX dual ring" android:exported="true">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/battery_widget_info"/>
         </receiver>
